@@ -51,7 +51,7 @@ _THIRD_PARTY_REASONING_RE = re.compile(
 _ANTHROPIC_THINKING_RE = re.compile(r"claude-(?:3-7|4(?:\.\d)?-|sonnet-4|opus-4|haiku-4)")
 _GEMINI_THINKING_RE = re.compile(r"gemini-(?:2\.0|2\.5|3)")
 _OLLAMA_THINKING_RE = re.compile(
-    r"qwen3|deepseek-r1|gpt-oss|magistral|devstral|exaone-deep|phi4-reasoning|smallthinker",
+    r"qwen3(?:\.5)?|qwen4|deepseek-r1|gpt-oss|magistral|devstral|exaone-deep|phi4-(?:mini-)?reasoning|smallthinker|gemma4|bonsai-2|inkling-2",
     re.IGNORECASE,
 )
 

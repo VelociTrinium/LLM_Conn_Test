@@ -705,6 +705,9 @@ class LLMAdapter:
                 try:
                     data = json.loads(line)
                     msg = data.get("message", {})
+                    thinking = msg.get("thinking")
+                    if thinking and enable_thinking:
+                        yield ("thinking", thinking)
                     content = msg.get("content")
                     if content:
                         if "<think>" in content:

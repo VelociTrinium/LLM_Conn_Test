@@ -55,17 +55,22 @@
       </div>
     </div>
 
-    <!-- Mode Switcher: Single Chat vs Side-by-Side Arena -->
-    <div class="flex items-center p-1 bg-slate-950 border border-slate-800 rounded-xl">
-      <button id="tab-single-btn"
-        class="flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-700 text-cyan-400 shadow transition-all">
+    <!-- Mode Switcher: Single Chat vs Side-by-Side Arena vs Benchmark Queue -->
+    <div role="tablist" aria-label="Workspace modes" class="flex items-center p-1 bg-slate-950 border border-slate-800 rounded-xl overflow-x-auto">
+      <button type="button" role="tab" aria-selected="true" id="tab-single-btn"
+        class="flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-700 text-cyan-400 shadow transition-all shrink-0">
         <i data-lucide="message-square" class="w-3.5 h-3.5"></i>
         <span>Single Chat</span>
       </button>
-      <button id="tab-arena-btn"
-        class="flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold text-slate-400 hover:text-slate-200 transition-all">
+      <button type="button" role="tab" aria-selected="false" id="tab-arena-btn"
+        class="flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold text-slate-400 hover:text-slate-200 transition-all shrink-0">
         <i data-lucide="columns-2" class="w-3.5 h-3.5"></i>
         <span>Compare Arena</span>
+      </button>
+      <button type="button" role="tab" aria-selected="false" id="tab-benchmark-btn"
+        class="flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-semibold text-slate-400 hover:text-slate-200 transition-all shrink-0">
+        <i data-lucide="list-ordered" class="w-3.5 h-3.5"></i>
+        <span>Benchmark Queue</span>
       </button>
     </div>
 
@@ -315,6 +320,268 @@
         </div>
       </section>
 
+      <!-- View 3: Sequential Ollama Benchmark Queue -->
+      <section id="view-benchmark" role="tabpanel" aria-labelledby="tab-benchmark-btn" class="hidden flex-1 flex flex-col overflow-hidden">
+        <!-- Top Control & Environment Bar -->
+        <div class="p-3.5 border-b border-slate-800 bg-slate-900/70 flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div class="flex flex-wrap items-center gap-2.5">
+            <label for="bench-base-url" class="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center gap-1.5">
+              <i data-lucide="cpu" class="w-4 h-4 text-cyan-400"></i>
+              <span>Ollama Host:</span>
+            </label>
+            <input id="bench-base-url" type="url" value="http://localhost:11434"
+              class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-xs font-mono text-slate-200 w-56 focus:outline-none focus:border-cyan-500">
+            <button type="button" id="bench-discover-btn"
+              class="flex items-center gap-1.5 px-3 py-1.5 bg-cyan-600 hover:bg-cyan-500 text-white rounded-lg text-xs font-semibold transition-all shadow-sm">
+              <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+              <span>Discover Local Models</span>
+            </button>
+            <span id="bench-env-badge" class="text-[11px] font-mono text-slate-400 bg-slate-950 border border-slate-800 px-2.5 py-1 rounded-lg">
+              Click Discover to inspect Ollama &amp; hardware
+            </span>
+          </div>
+
+          <div class="flex items-center gap-2">
+            <select id="bench-history-select" aria-label="Past benchmark runs"
+              class="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-300 max-w-[230px] focus:outline-none focus:border-cyan-500">
+              <option value="">Saved runs (benchmarks/)</option>
+            </select>
+            <button type="button" id="bench-download-json-btn" disabled
+              class="flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg text-xs font-semibold text-cyan-300 transition-colors disabled:opacity-40 disabled:cursor-not-allowed">
+              <i data-lucide="download" class="w-3.5 h-3.5"></i>
+              <span>Download JSON</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Main Split Workspace -->
+        <div class="flex-1 overflow-y-auto p-5">
+          <div class="grid grid-cols-1 xl:grid-cols-12 gap-5 max-w-[1600px] mx-auto">
+
+            <!-- Left Column: Queue Selection, Prompts & Protocol Settings -->
+            <div class="xl:col-span-5 space-y-4">
+
+              <!-- Model Queue Card -->
+              <div class="bg-slate-900/70 border border-slate-800 rounded-2xl overflow-hidden">
+                <div class="px-4 py-3 border-b border-slate-800 bg-slate-900 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 class="text-xs font-bold uppercase tracking-wider text-slate-200 flex items-center gap-1.5">
+                      <i data-lucide="layers" class="w-4 h-4 text-cyan-400"></i>
+                      <span>Model Queue Order</span>
+                    </h2>
+                    <p id="bench-selection-summary" class="text-[11px] text-slate-400 font-mono mt-0.5">0 models selected</p>
+                  </div>
+                  <div class="flex flex-wrap items-center gap-1 text-[11px]">
+                    <button type="button" data-bench-filter="all" class="bench-filter-btn px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700">All</button>
+                    <button type="button" data-bench-filter="4" class="bench-filter-btn px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700">&le; 4 GB</button>
+                    <button type="button" data-bench-filter="8" class="bench-filter-btn px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700">&le; 8 GB</button>
+                    <button type="button" data-bench-filter="none" class="bench-filter-btn px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-400 border border-slate-700">Clear</button>
+                  </div>
+                </div>
+                <div id="bench-models-list" class="max-h-72 overflow-y-auto divide-y divide-slate-800/70 p-2 space-y-1">
+                  <div class="text-xs text-slate-500 py-8 text-center">
+                    Click <b>Discover Local Models</b> above to load your Ollama queue.
+                  </div>
+                </div>
+              </div>
+
+              <!-- Prompt Suite Card -->
+              <div class="bg-slate-900/70 border border-slate-800 rounded-2xl p-4 space-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <h2 class="text-xs font-bold uppercase tracking-wider text-slate-200 flex items-center gap-1.5">
+                    <i data-lucide="terminal" class="w-4 h-4 text-amber-400"></i>
+                    <span>Coding Prompt Queue</span>
+                  </h2>
+                  <button type="button" id="bench-add-prompt-btn"
+                    class="flex items-center gap-1 px-2.5 py-1 bg-slate-800 hover:bg-slate-700 border border-slate-700 rounded-lg text-[11px] font-semibold text-cyan-300">
+                    <i data-lucide="plus" class="w-3 h-3"></i>
+                    <span>Add Prompt</span>
+                  </button>
+                </div>
+
+                <!-- Coding Presets -->
+                <div class="flex flex-wrap gap-1.5 text-[11px]">
+                  <button type="button" data-bench-preset="intervals" class="bench-preset-btn px-2 py-1 rounded-lg bg-slate-850 hover:bg-slate-800 border border-slate-700 text-slate-300">+ Intervals Merge</button>
+                  <button type="button" data-bench-preset="ratelimit" class="bench-preset-btn px-2 py-1 rounded-lg bg-slate-850 hover:bg-slate-800 border border-slate-700 text-slate-300">+ Async Rate Limiter</button>
+                  <button type="button" data-bench-preset="bughunt" class="bench-preset-btn px-2 py-1 rounded-lg bg-slate-850 hover:bg-slate-800 border border-slate-700 text-slate-300">+ Bug Hunt &amp; Fix</button>
+                  <button type="button" data-bench-preset="jsonparser" class="bench-preset-btn px-2 py-1 rounded-lg bg-slate-850 hover:bg-slate-800 border border-slate-700 text-slate-300">+ Strict JSON Parser</button>
+                </div>
+
+                <div id="bench-prompts-container" class="space-y-2">
+                  <!-- Rendered by benchmark.js -->
+                </div>
+
+                <label class="flex items-center gap-2 text-xs text-slate-300 pt-1 cursor-pointer select-none">
+                  <input id="bench-cold-reset-prompts" type="checkbox" checked class="rounded accent-cyan-500">
+                  <span>Cold-reset &amp; thermal cooldown between each prompt (when &gt; 1 prompt)</span>
+                </label>
+              </div>
+
+              <!-- Timing & Inference Protocol Card -->
+              <div class="bg-slate-900/70 border border-slate-800 rounded-2xl p-4 space-y-3 text-xs">
+                <h2 class="text-xs font-bold uppercase tracking-wider text-slate-200 flex items-center gap-1.5">
+                  <i data-lucide="sliders-horizontal" class="w-4 h-4 text-cyan-400"></i>
+                  <span>Protocol &amp; Inference Parameters</span>
+                </h2>
+
+                <div class="grid grid-cols-3 gap-2.5">
+                  <div>
+                    <label for="bench-warm-cooldown" class="block text-[11px] text-slate-400 mb-1">Warm Wait (s)</label>
+                    <input id="bench-warm-cooldown" type="number" min="0" max="600" step="1" value="30"
+                      class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 font-mono text-slate-100 focus:outline-none focus:border-cyan-500">
+                  </div>
+                  <div>
+                    <label for="bench-model-cooldown" class="block text-[11px] text-slate-400 mb-1">Thermal Break (s)</label>
+                    <input id="bench-model-cooldown" type="number" min="0" max="600" step="1" value="60"
+                      class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 font-mono text-slate-100 focus:outline-none focus:border-cyan-500">
+                  </div>
+                  <div>
+                    <label for="bench-timeout" class="block text-[11px] text-slate-400 mb-1">Timeout / Run (s)</label>
+                    <input id="bench-timeout" type="number" min="10" max="7200" step="30" value="900"
+                      class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 font-mono text-slate-100 focus:outline-none focus:border-cyan-500">
+                  </div>
+                </div>
+
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <div>
+                    <label for="bench-think-mode" class="block text-[11px] text-slate-400 mb-1">Thinking Mode</label>
+                    <select id="bench-think-mode"
+                      class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100 focus:outline-none focus:border-cyan-500">
+                      <option value="default" selected>Model Default</option>
+                      <option value="on">Force On</option>
+                      <option value="off">Force Off</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label for="bench-temperature" class="block text-[11px] text-slate-400 mb-1">Temperature</label>
+                    <input id="bench-temperature" type="number" min="0" max="2" step="0.05" value="0.2"
+                      class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 font-mono text-slate-100 focus:outline-none focus:border-cyan-500">
+                  </div>
+                  <div>
+                    <label for="bench-max-tokens" class="block text-[11px] text-slate-400 mb-1">Max Tokens (-1 = &infin;)</label>
+                    <input id="bench-max-tokens" type="number" min="-1" max="32768" step="256" value="4096"
+                      class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 font-mono text-slate-100 focus:outline-none focus:border-cyan-500">
+                  </div>
+                  <div>
+                    <label for="bench-num-ctx" class="block text-[11px] text-slate-400 mb-1">Fixed num_ctx</label>
+                    <input id="bench-num-ctx" type="number" min="512" max="131072" step="512" value="8192"
+                      class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 font-mono text-slate-100 focus:outline-none focus:border-cyan-500">
+                  </div>
+                </div>
+
+                <div>
+                  <label for="bench-system-prompt" class="block text-[11px] text-slate-400 mb-1">Optional System Prompt (leave empty to use each model's Modelfile default)</label>
+                  <textarea id="bench-system-prompt" rows="2" placeholder="Optional system prompt..."
+                    class="w-full bg-slate-950 border border-slate-700 rounded-lg p-2 text-xs font-mono text-slate-200 placeholder-slate-600 focus:outline-none focus:border-cyan-500 resize-none"></textarea>
+                </div>
+              </div>
+            </div>
+
+            <!-- Right Column: Runner Monitor, Live Stream, Results Table & Inspector -->
+            <div class="xl:col-span-7 space-y-4">
+
+              <!-- Queue Execution Control Bar -->
+              <div class="bg-slate-900/70 border border-slate-800 rounded-2xl p-4 space-y-3">
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                  <div class="space-y-0.5">
+                    <div class="flex items-center gap-2">
+                      <span id="bench-status-pill" class="text-[11px] font-mono px-2.5 py-0.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700">Idle</span>
+                      <span id="bench-phase-text" class="text-xs font-semibold text-slate-200">Configure queue and click Start</span>
+                    </div>
+                    <p id="bench-progress-meta" class="text-[11px] font-mono text-slate-400">0 / 0 runs completed</p>
+                  </div>
+
+                  <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" id="bench-start-btn"
+                      class="flex items-center gap-1.5 px-4 py-2 bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white text-xs font-bold rounded-xl shadow-md shadow-cyan-600/20 transition-all disabled:opacity-40">
+                      <i data-lucide="play" class="w-4 h-4"></i>
+                      <span>Start Queue</span>
+                    </button>
+                    <button type="button" id="bench-skip-wait-btn" disabled
+                      class="flex items-center gap-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-amber-300 text-xs font-semibold rounded-xl transition-colors disabled:opacity-40">
+                      <i data-lucide="fast-forward" class="w-3.5 h-3.5"></i>
+                      <span>Skip Wait</span>
+                    </button>
+                    <button type="button" id="bench-skip-model-btn" disabled
+                      class="flex items-center gap-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 text-xs font-semibold rounded-xl transition-colors disabled:opacity-40">
+                      <i data-lucide="skip-forward" class="w-3.5 h-3.5"></i>
+                      <span>Skip Model</span>
+                    </button>
+                    <button type="button" id="bench-stop-btn" disabled
+                      class="flex items-center gap-1.5 px-3 py-2 bg-rose-900/60 hover:bg-rose-800 border border-rose-700/60 text-rose-200 text-xs font-semibold rounded-xl transition-colors disabled:opacity-40">
+                      <i data-lucide="square" class="w-3.5 h-3.5"></i>
+                      <span>Stop</span>
+                    </button>
+                  </div>
+                </div>
+
+                <!-- Progress Bar -->
+                <div class="w-full h-2 bg-slate-950 rounded-full overflow-hidden border border-slate-800">
+                  <div id="bench-progress-bar" class="h-full bg-gradient-to-r from-cyan-500 to-blue-500 transition-all duration-300" style="width: 0%"></div>
+                </div>
+
+                <!-- Live Streaming Output Preview -->
+                <div id="bench-live-preview-box" class="hidden bg-slate-950/90 border border-slate-800 rounded-xl p-3 space-y-2">
+                  <div class="flex items-center justify-between text-[11px] font-mono text-slate-400">
+                    <span id="bench-live-preview-title" class="text-cyan-300">Live Stream</span>
+                    <span id="bench-countdown-badge" class="hidden px-2 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-800"></span>
+                  </div>
+                  <div id="bench-live-thinking" class="hidden text-[11px] font-mono text-amber-300/80 bg-amber-950/20 border border-amber-900/40 rounded-lg p-2 max-h-24 overflow-y-auto whitespace-pre-wrap"></div>
+                  <div id="bench-live-content" class="text-xs font-mono text-slate-200 max-h-40 overflow-y-auto whitespace-pre-wrap"></div>
+                </div>
+              </div>
+
+              <!-- Live Results Summary Table -->
+              <div class="bg-slate-900/70 border border-slate-800 rounded-2xl overflow-hidden">
+                <div class="px-4 py-3 border-b border-slate-800 bg-slate-900 flex items-center justify-between">
+                  <h2 id="bench-results-caption" class="text-xs font-bold uppercase tracking-wider text-slate-200 flex items-center gap-1.5">
+                    <i data-lucide="table" class="w-4 h-4 text-emerald-400"></i>
+                    <span>Benchmark Results Matrix</span>
+                  </h2>
+                  <span id="bench-saved-filename" class="text-[11px] font-mono text-slate-400 truncate max-w-[260px]"></span>
+                </div>
+
+                <div tabindex="0" role="region" aria-labelledby="bench-results-caption" class="overflow-auto max-h-[380px]">
+                  <table class="w-full text-left border-collapse text-xs">
+                    <thead class="sticky top-0 z-10 bg-slate-900 text-[11px] uppercase tracking-wider text-slate-400 border-b border-slate-800">
+                      <tr>
+                        <th class="px-3 py-2.5 font-semibold">Model</th>
+                        <th class="px-2.5 py-2.5 font-semibold">Size</th>
+                        <th class="px-2.5 py-2.5 font-semibold">Cold Load</th>
+                        <th class="px-2.5 py-2.5 font-semibold">Cold TPS</th>
+                        <th class="px-2.5 py-2.5 font-semibold">Warm TPS</th>
+                        <th class="px-2.5 py-2.5 font-semibold">TTFT</th>
+                        <th class="px-2.5 py-2.5 font-semibold">Tokens</th>
+                        <th class="px-2.5 py-2.5 font-semibold">VRAM %</th>
+                        <th class="px-2.5 py-2.5 font-semibold">Status</th>
+                        <th class="px-2.5 py-2.5 font-semibold text-right">Inspect</th>
+                      </tr>
+                    </thead>
+                    <tbody id="bench-results-tbody" class="divide-y divide-slate-800/70 font-mono text-[11px]">
+                      <tr>
+                        <td colspan="10" class="px-4 py-8 text-center text-slate-500 font-sans">
+                          Results will populate row-by-row as each cold and warm run completes.
+                        </td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <!-- Detailed Run Inspector -->
+              <div id="bench-inspector-panel" class="hidden bg-slate-900/70 border border-slate-800 rounded-2xl p-4 space-y-3">
+                <div class="flex items-center justify-between border-b border-slate-800 pb-2">
+                  <h3 id="bench-inspector-title" class="text-xs font-bold text-cyan-300 font-mono">Run Details</h3>
+                  <button type="button" id="bench-inspector-close" class="text-xs text-slate-400 hover:text-slate-200">Close</button>
+                </div>
+                <div id="bench-inspector-body" class="space-y-3 text-xs"></div>
+              </div>
+
+            </div>
+          </div>
+        </div>
+      </section>
+
     </main>
   </div>
 
@@ -500,6 +767,7 @@
   <script src="/static/js/util.js?v={{APP_VERSION}}"></script>
   <script src="/static/js/connections.js?v={{APP_VERSION}}"></script>
   <script src="/static/js/chat.js?v={{APP_VERSION}}"></script>
+  <script src="/static/js/benchmark.js?v={{APP_VERSION}}"></script>
   <script src="/static/js/app.js?v={{APP_VERSION}}"></script>
 </body>
 

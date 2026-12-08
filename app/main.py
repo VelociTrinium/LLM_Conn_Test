@@ -2,19 +2,37 @@
 FastAPI Server for Multi-LLM Connection Tester & Comparison Playground
 """
 
+import asyncio
 import json
 import os
 from pathlib import Path
 from typing import List, Optional
 
+import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.services.llm_adapter import LLMAdapter
 from app.services.model_catalog import describe_model
+from app.services.ollama_benchmark import (
+    DEFAULT_MAX_TOKENS,
+    DEFAULT_MODEL_COOLDOWN_SECONDS,
+    DEFAULT_NUM_CTX,
+    DEFAULT_OLLAMA_URL,
+    DEFAULT_PROMPT,
+    DEFAULT_TEMPERATURE,
+    DEFAULT_TIMEOUT_SECONDS,
+    DEFAULT_WARM_COOLDOWN_SECONDS,
+    BenchmarkConfig,
+    benchmark_manager,
+    collect_environment_profile,
+    discover_ollama_models,
+    get_loaded_models,
+    normalize_ollama_root,
+)
 from app.services.ping_tester import PingTester
 
 app = FastAPI(
@@ -118,6 +136,25 @@ class DescribeModelRequest(BaseModel):
     model: str
 
 
+class BenchmarkDiscoverRequest(BaseModel):
+    base_url: Optional[str] = DEFAULT_OLLAMA_URL
+
+
+class BenchmarkStartRequest(BaseModel):
+    base_url: Optional[str] = DEFAULT_OLLAMA_URL
+    models: List[str] = Field(..., min_length=1)
+    prompts: List[str] = Field(default_factory=lambda: [DEFAULT_PROMPT])
+    system_prompt: Optional[str] = None
+    temperature: float = DEFAULT_TEMPERATURE
+    max_tokens: Optional[int] = DEFAULT_MAX_TOKENS
+    num_ctx: Optional[int] = DEFAULT_NUM_CTX
+    think_mode: str = "default"
+    warm_cooldown_seconds: float = DEFAULT_WARM_COOLDOWN_SECONDS
+    model_cooldown_seconds: float = DEFAULT_MODEL_COOLDOWN_SECONDS
+    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS
+    cold_reset_between_prompts: bool = True
+
+
 # --- API Endpoints ---
 
 @app.post("/api/test-connection")
@@ -208,6 +245,167 @@ async def chat_stream(req: ChatStreamRequest):
             "X-Accel-Buffering": "no"
         }
     )
+
+
+# --- Sequential Ollama Benchmark Queue Endpoints ---
+
+@app.post("/api/benchmark/discover")
+async def benchmark_discover(req: BenchmarkDiscoverRequest):
+    """Discover local Ollama models (smallest-to-largest), loaded /api/ps state, and hardware profile."""
+    root = normalize_ollama_root(req.base_url)
+    discovered = await discover_ollama_models(root)
+    env_profile = await collect_environment_profile(root)
+    loaded_models: List[dict] = []
+    if discovered.get("success"):
+        async with httpx.AsyncClient(timeout=httpx.Timeout(6.0, connect=3.0)) as client:
+            loaded_models = await get_loaded_models(client, root)
+    return {
+        **discovered,
+        "loaded_models": loaded_models,
+        "environment": env_profile,
+    }
+
+
+@app.post("/api/benchmark/start")
+async def benchmark_start(req: BenchmarkStartRequest):
+    """Start a sequential Ollama benchmark queue job in the background."""
+    clean_models = [m.strip() for m in req.models if m and m.strip()]
+    if not clean_models:
+        raise HTTPException(status_code=400, detail="At least one Ollama model must be selected.")
+    clean_prompts = [p.strip() for p in req.prompts if p and p.strip()]
+    if not clean_prompts:
+        raise HTTPException(status_code=400, detail="At least one non-empty prompt is required.")
+    think_mode = (req.think_mode or "default").lower().strip()
+    if think_mode not in ("default", "on", "off"):
+        raise HTTPException(status_code=400, detail="think_mode must be 'default', 'on', or 'off'.")
+
+    if benchmark_manager.is_running():
+        raise HTTPException(status_code=409, detail="A benchmark queue job is already running.")
+
+    config = BenchmarkConfig(
+        models=clean_models,
+        prompts=clean_prompts,
+        base_url=req.base_url or DEFAULT_OLLAMA_URL,
+        system_prompt=req.system_prompt.strip() if req.system_prompt else None,
+        temperature=req.temperature,
+        max_tokens=req.max_tokens,
+        num_ctx=req.num_ctx,
+        think_mode=think_mode,
+        warm_cooldown_seconds=max(0.0, req.warm_cooldown_seconds),
+        model_cooldown_seconds=max(0.0, req.model_cooldown_seconds),
+        timeout_seconds=max(5.0, req.timeout_seconds),
+        cold_reset_between_prompts=req.cold_reset_between_prompts,
+    )
+    runner = benchmark_manager.start_job(config)
+    return {
+        "job_id": runner.job_id,
+        "status": runner.status,
+        "total_runs": runner.total_runs,
+        "output_file": runner.output_path.name,
+    }
+
+
+@app.get("/api/benchmark/active")
+async def benchmark_active():
+    """Return the active (or most recent) benchmark job snapshot for UI reload recovery."""
+    job = benchmark_manager.active_job
+    if job is None:
+        return {"active": False, "job": None}
+    return {"active": benchmark_manager.is_running(), "job": job.snapshot()}
+
+
+@app.get("/api/benchmark/status/{job_id}")
+async def benchmark_status(job_id: str):
+    job = benchmark_manager.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Benchmark job not found.")
+    return job.snapshot()
+
+
+@app.get("/api/benchmark/stream/{job_id}")
+async def benchmark_stream(job_id: str):
+    """SSE stream of live progress, countdown ticks, tokens, and run completions."""
+    job = benchmark_manager.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Benchmark job not found.")
+
+    queue = job.subscribe()
+
+    async def event_generator():
+        try:
+            yield f"data: {json.dumps({'type': 'snapshot', 'snapshot': job.snapshot()})}\n\n"
+            if job.status in ("completed", "stopped", "error"):
+                return
+            while True:
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=15.0)
+                    yield f"data: {json.dumps(event)}\n\n"
+                    if event.get("type") == "job_complete":
+                        break
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+                    if job.status in ("completed", "stopped", "error") and queue.empty():
+                        break
+        finally:
+            job.unsubscribe(queue)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.post("/api/benchmark/{job_id}/stop")
+async def benchmark_stop(job_id: str):
+    job = benchmark_manager.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Benchmark job not found.")
+    job.request_stop()
+    return {"ok": True, "job_id": job_id, "action": "stop"}
+
+
+@app.post("/api/benchmark/{job_id}/skip-wait")
+async def benchmark_skip_wait(job_id: str):
+    job = benchmark_manager.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Benchmark job not found.")
+    job.request_skip_wait()
+    return {"ok": True, "job_id": job_id, "action": "skip_wait"}
+
+
+@app.post("/api/benchmark/{job_id}/skip-model")
+async def benchmark_skip_model(job_id: str):
+    job = benchmark_manager.get_job(job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="Benchmark job not found.")
+    job.request_skip_model()
+    return {"ok": True, "job_id": job_id, "action": "skip_model"}
+
+
+@app.get("/api/benchmark/history")
+async def benchmark_history():
+    """List saved benchmark JSON files in benchmarks/."""
+    return {"files": benchmark_manager.list_history()}
+
+
+@app.get("/api/benchmark/results/{filename}")
+async def benchmark_result_file(filename: str, download: bool = False):
+    """Fetch or download a saved benchmark JSON file."""
+    path = benchmark_manager.read_result_file(filename)
+    if not path:
+        raise HTTPException(status_code=404, detail="Benchmark result file not found.")
+    if download:
+        return FileResponse(
+            path,
+            media_type="application/json",
+            filename=path.name,
+        )
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 # --- Static Files & Frontend ---

@@ -75,38 +75,40 @@ document.addEventListener('DOMContentLoaded', () => {
   renderSidebarConnections();
   renderActiveHeader();
   window.chatController.selectAllArenaModels();
+  if (window.benchmarkController) {
+    window.benchmarkController.init();
+  }
   lucide.createIcons();
 });
 
 // --- Tab Switching ---
 function initTabs() {
-  const tabSingle = document.getElementById('tab-single-btn');
-  const tabArena = document.getElementById('tab-arena-btn');
-  const viewSingle = document.getElementById('view-single-chat');
-  const viewArena = document.getElementById('view-arena');
+  const tabs = [
+    { btn: document.getElementById('tab-single-btn'), view: document.getElementById('view-single-chat'), onShow: () => window.chatController.renderSingleChatMessages() },
+    { btn: document.getElementById('tab-arena-btn'), view: document.getElementById('view-arena'), onShow: () => window.chatController.renderArenaGrid() },
+    { btn: document.getElementById('tab-benchmark-btn'), view: document.getElementById('view-benchmark'), onShow: () => window.benchmarkController && window.benchmarkController.onTabActivated() },
+  ].filter(t => t.btn && t.view);
 
-  tabSingle.addEventListener('click', () => {
-    tabSingle.classList.add('bg-slate-700', 'text-cyan-400', 'shadow');
-    tabSingle.classList.remove('text-slate-400');
-    tabArena.classList.remove('bg-slate-700', 'text-cyan-400', 'shadow');
-    tabArena.classList.add('text-slate-400');
-
-    viewSingle.classList.remove('hidden');
-    viewArena.classList.add('hidden');
-    window.chatController.renderSingleChatMessages();
+  function activateTab(targetBtn) {
+    tabs.forEach(({ btn, view, onShow }) => {
+      const isSelected = btn === targetBtn;
+      btn.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+      if (isSelected) {
+        btn.classList.add('bg-slate-700', 'text-cyan-400', 'shadow');
+        btn.classList.remove('text-slate-400');
+        view.classList.remove('hidden');
+        if (onShow) onShow();
+      } else {
+        btn.classList.remove('bg-slate-700', 'text-cyan-400', 'shadow');
+        btn.classList.add('text-slate-400');
+        view.classList.add('hidden');
+      }
+    });
     lucide.createIcons();
-  });
+  }
 
-  tabArena.addEventListener('click', () => {
-    tabArena.classList.add('bg-slate-700', 'text-cyan-400', 'shadow');
-    tabArena.classList.remove('text-slate-400');
-    tabSingle.classList.remove('bg-slate-700', 'text-cyan-400', 'shadow');
-    tabSingle.classList.add('text-slate-400');
-
-    viewArena.classList.remove('hidden');
-    viewSingle.classList.add('hidden');
-    window.chatController.renderArenaGrid();
-    lucide.createIcons();
+  tabs.forEach(({ btn }) => {
+    btn.addEventListener('click', () => activateTab(btn));
   });
 }
 

@@ -21,3 +21,7 @@ htmlcov/
 .DS_Store
 Thumbs.db
 
+# Generated benchmark JSON outputs
+benchmarks/*.json
+benchmarks/*.tmp
+
