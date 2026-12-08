@@ -35,6 +35,11 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 import httpx
 
 from app.services.model_catalog import describe_model, thinking_support
+from app.services.system_telemetry import (
+    RunTelemetryMonitor,
+    build_compute_memory_summary,
+    classify_gpus,
+)
 
 DEFAULT_OLLAMA_URL = "http://localhost:11434"
 DEFAULT_PROMPT = (
@@ -226,6 +231,10 @@ async def collect_environment_profile(base_url: str = DEFAULT_OLLAMA_URL) -> Dic
     }
     profile.update(ram)
     profile.update(extra)
+    gpu_class = classify_gpus(profile.get("gpus"))
+    profile["gpu_classification"] = gpu_class
+    profile["has_dgpu"] = gpu_class["has_dgpu"]
+    profile["compute_memory_pool"] = "vram" if gpu_class["has_dgpu"] else "system_ram"
     return profile
 
 
@@ -648,6 +657,8 @@ def build_evaluation_context(config: BenchmarkConfig) -> Dict[str, Any]:
             "prompt_eval_rate_tps": "Prompt processing speed in tokens/sec.",
             "load_duration_ms": "Time spent loading model weights into RAM/VRAM (expected ~0ms on Run 2).",
             "residency_ps": "Captured from /api/ps while loaded: size_vram_bytes vs ram_offload_bytes shows GPU vs CPU spillover.",
+            "compute_memory": "Adaptive compute memory summary: uses GPU VRAM when size_vram_bytes > 0 (dGPU/hybrid), and System RAM (% of total/avail RAM + live peak) when running on CPU.",
+            "system_telemetry": "Sampled ~0.5s during each prompt run: cpu_system_pct & cpu_ollama_pct (min/max/avg), system_ram (baseline/min/max/avg/delta_mb), disk_io_physical (SSD read/write MB & peak MB/s), and ollama_process_io.",
             "client_ttft_ms": "Wall-clock milliseconds until the first streamed content or thinking token arrived.",
         },
     }
@@ -667,6 +678,25 @@ def _build_summary_rows(model_records: List[Dict[str, Any]]) -> List[Dict[str, A
             r2_m = r2.get("metrics") or {}
             r1_ps = r1.get("residency_ps") or {}
             r2_ps = r2.get("residency_ps") or {}
+            r1_cm = r1.get("compute_memory") or {}
+            r2_cm = r2.get("compute_memory") or {}
+            active_cm = r2_cm if r2_cm else r1_cm
+            r1_tel = r1.get("system_telemetry") or {}
+            r2_tel = r2.get("system_telemetry") or {}
+            r1_cpu = r1_tel.get("cpu_system_pct") or {}
+            r2_cpu = r2_tel.get("cpu_system_pct") or {}
+            r1_ocpu = r1_tel.get("cpu_ollama_pct") or {}
+            r2_ocpu = r2_tel.get("cpu_ollama_pct") or {}
+            r1_ram = r1_tel.get("system_ram") or {}
+            r2_ram = r2_tel.get("system_ram") or {}
+            r1_ssd = r1_tel.get("disk_io_physical") or {}
+            r2_ssd = r2_tel.get("disk_io_physical") or {}
+            r1_oio = r1_tel.get("ollama_process_io") or {}
+            r2_oio = r2_tel.get("ollama_process_io") or {}
+
+            ram_peak_pct = r2_ram.get("max_used_pct") if r2_ram.get("max_used_pct") is not None else r1_ram.get("max_used_pct")
+            ram_delta_mb = r1_ram.get("delta_mb") if r1_ram.get("delta_mb") is not None else r2_ram.get("delta_mb")
+
             rows.append({
                 "model": model_name,
                 "size_gb": tag_meta.get("size_gb"),
@@ -686,6 +716,30 @@ def _build_summary_rows(model_records: List[Dict[str, Any]]) -> List[Dict[str, A
                 "warm_eval_tokens": r2_m.get("eval_count"),
                 "warm_prompt_cached_tokens": r2_m.get("prompt_eval_cached_count"),
                 "warm_done_reason": (r2.get("response") or {}).get("done_reason"),
+                "compute_mode": active_cm.get("mode"),
+                "compute_memory_pool": active_cm.get("primary_pool"),
+                "compute_memory_label": active_cm.get("display_label"),
+                "compute_memory_pct": active_cm.get("primary_used_percent"),
+                "ram_peak_pct": ram_peak_pct,
+                "ram_delta_mb": ram_delta_mb,
+                "cold_cpu_sys_min_pct": r1_cpu.get("min"),
+                "cold_cpu_sys_max_pct": r1_cpu.get("max"),
+                "cold_cpu_sys_avg_pct": r1_cpu.get("avg"),
+                "cold_cpu_ollama_avg_pct": r1_ocpu.get("avg"),
+                "warm_cpu_sys_min_pct": r2_cpu.get("min"),
+                "warm_cpu_sys_max_pct": r2_cpu.get("max"),
+                "warm_cpu_sys_avg_pct": r2_cpu.get("avg"),
+                "warm_cpu_ollama_avg_pct": r2_ocpu.get("avg"),
+                "cold_ssd_read_mb": r1_ssd.get("read_mb"),
+                "cold_ssd_write_mb": r1_ssd.get("write_mb"),
+                "cold_ssd_peak_read_mb_s": r1_ssd.get("peak_read_mb_s"),
+                "cold_ssd_peak_write_mb_s": r1_ssd.get("peak_write_mb_s"),
+                "warm_ssd_read_mb": r2_ssd.get("read_mb"),
+                "warm_ssd_write_mb": r2_ssd.get("write_mb"),
+                "warm_ssd_peak_read_mb_s": r2_ssd.get("peak_read_mb_s"),
+                "warm_ssd_peak_write_mb_s": r2_ssd.get("peak_write_mb_s"),
+                "cold_ollama_io_read_mb": r1_oio.get("read_mb"),
+                "warm_ollama_io_read_mb": r2_oio.get("read_mb"),
                 "vram_percent": r2_ps.get("vram_percent") if r2_ps else r1_ps.get("vram_percent"),
                 "ram_offload_bytes": r2_ps.get("ram_offload_bytes") if r2_ps else r1_ps.get("ram_offload_bytes"),
                 "cold_error": (r1.get("error") or {}).get("message") if r1.get("error") else None,
@@ -930,12 +984,27 @@ class BenchmarkJobRunner:
         )
 
         started_at = utc_now_iso()
-        t_start = time.perf_counter()
         first_token_time: Optional[float] = None
         thinking_chunks: List[str] = []
         content_chunks: List[str] = []
         final_chunk: Dict[str, Any] = {}
         splitter = _OllamaStreamTagSplitter()
+
+        async def _on_telemetry_tick(tick: Dict[str, Any]) -> None:
+            await self._emit(
+                {
+                    "type": "run_telemetry",
+                    "model": model_name,
+                    "prompt_index": prompt_index,
+                    "run_index": run_index,
+                    **tick,
+                },
+                callback,
+            )
+
+        monitor = RunTelemetryMonitor(sample_interval=0.5, tick_callback=_on_telemetry_tick)
+        await monitor.start()
+        t_start = time.perf_counter()
 
         status = "success"
         error_obj: Optional[Dict[str, Any]] = None
@@ -1086,12 +1155,18 @@ class BenchmarkJobRunner:
             else None
         )
         completed_at = utc_now_iso()
+        system_telemetry = await monitor.stop()
 
         # Capture /api/ps residency immediately while model is still resident
         loaded_now = await get_loaded_models(client, self.root)
         residency = next(
             (m for m in loaded_now if m.get("name") == model_name or m.get("model") == model_name),
             loaded_now[0] if len(loaded_now) == 1 else None,
+        )
+        compute_memory = build_compute_memory_summary(
+            self.document.get("environment"),
+            residency,
+            system_telemetry,
         )
 
         metrics = extract_verbose_metrics(final_chunk, ttft_ms, wall_clock_ms)
@@ -1118,6 +1193,8 @@ class BenchmarkJobRunner:
             },
             "metrics": metrics,
             "residency_ps": residency,
+            "compute_memory": compute_memory,
+            "system_telemetry": system_telemetry,
             "error": error_obj,
         }
 
@@ -1134,6 +1211,8 @@ class BenchmarkJobRunner:
                 "total_runs": self.total_runs,
                 "metrics": metrics,
                 "residency_ps": residency,
+                "compute_memory": compute_memory,
+                "system_telemetry": system_telemetry,
                 "done_reason": final_chunk.get("done_reason"),
                 "error": error_obj,
             },

@@ -303,6 +303,9 @@ def test_benchmark_runner_cold_warm_unload_and_error_resilience(monkeypatch, tmp
     assert m1_runs[0]["was_model_preloaded"] is False
     assert m1_runs[0]["metrics"]["load_duration_ms"] == 600.0
     assert m1_runs[0]["residency_ps"]["vram_percent"] == 75.0
+    assert m1_runs[0]["compute_memory"]["mode"] == "hybrid_vram_ram"
+    assert m1_runs[0]["system_telemetry"]["cpu_system_pct"]["sample_count"] >= 1
+    assert saved["summary"][0]["compute_mode"] == "hybrid_vram_ram"
     assert m1_runs[1]["run_type"] == "warm_30s"
     assert m1_runs[1]["was_model_preloaded"] is True
     assert m1_runs[1]["metrics"]["load_duration_ms"] == 0.0
@@ -365,3 +368,102 @@ def test_benchmark_api_endpoints_and_security(monkeypatch, tmp_path):
 
     index_resp = client.get("/")
     assert "Benchmark Queue" in index_resp.text
+    assert "Compute Mem" in index_resp.text
+
+
+def test_classify_gpus_and_compute_memory_summary():
+    from app.services.system_telemetry import build_compute_memory_summary, classify_gpus
+
+    igpu = classify_gpus([{"name": "Intel(R) Iris(R) Xe Graphics", "adapter_ram_bytes": 2 * (1024 ** 3)}])
+    assert igpu["has_dgpu"] is False
+    assert igpu["dgpu_vram_total_bytes"] is None
+
+    dgpu = classify_gpus([
+        {"name": "Intel(R) UHD Graphics", "adapter_ram_bytes": 1024 ** 3},
+        {"name": "NVIDIA GeForce RTX 4060 Laptop GPU", "adapter_ram_bytes": 8 * (1024 ** 3)},
+    ])
+    assert dgpu["has_dgpu"] is True
+    assert dgpu["dgpu_vram_total_gb"] == 8.0
+
+    # CPU-only mode uses System RAM as primary compute memory pool
+    cpu_mem = build_compute_memory_summary(
+        environment={"ram_total_bytes": 24 * (1024 ** 3), "gpu_classification": igpu},
+        residency_ps={"size_bytes": 3 * (1024 ** 3), "size_vram_bytes": 0, "ram_offload_bytes": 3 * (1024 ** 3), "vram_percent": 0.0},
+        telemetry={"system_ram": {"baseline_available_bytes": 12 * (1024 ** 3), "max_used_pct": 65.0, "delta_mb": 2048.0}},
+    )
+    assert cpu_mem["mode"] == "cpu_ram"
+    assert cpu_mem["primary_pool"] == "system_ram"
+    assert cpu_mem["model_ram_pct_of_total"] == 12.5
+    assert cpu_mem["model_ram_pct_of_avail"] == 25.0
+    assert "RAM" in cpu_mem["display_label"]
+
+    # dGPU mode uses VRAM as primary compute memory pool
+    gpu_mem = build_compute_memory_summary(
+        environment={"ram_total_bytes": 24 * (1024 ** 3), "gpu_classification": dgpu},
+        residency_ps={"size_bytes": 4 * (1024 ** 3), "size_vram_bytes": 4 * (1024 ** 3), "ram_offload_bytes": 0, "vram_percent": 100.0},
+        telemetry={"system_ram": {"baseline_available_bytes": 16 * (1024 ** 3), "max_used_pct": 40.0, "delta_mb": 200.0}},
+    )
+    assert gpu_mem["mode"] == "gpu_vram"
+    assert gpu_mem["primary_pool"] == "vram"
+    assert gpu_mem["vram_percent_of_gpu"] == 50.0
+    assert "VRAM" in gpu_mem["display_label"]
+
+
+def test_run_telemetry_monitor_cpu_ram_and_ssd(monkeypatch):
+    from app.services import system_telemetry
+    from app.services.system_telemetry import RunTelemetryMonitor
+
+    cpu_seq = iter([
+        (100, 1000),   # baseline t0
+        (110, 1100),   # baseline t0+0.1 -> 10%
+        (160, 1200),   # sample 1: d_busy=50, d_total=100 -> 50%
+        (240, 1300),   # sample 2 (stop): d_busy=80, d_total=100 -> 80%
+    ])
+    ram_seq = iter([
+        {"total_bytes": 16 * (1024 ** 3), "available_bytes": 8 * (1024 ** 3), "used_bytes": 8 * (1024 ** 3), "used_percent": 50.0, "total_gb": 16.0, "used_gb": 8.0, "available_gb": 8.0},
+        {"total_bytes": 16 * (1024 ** 3), "available_bytes": 6 * (1024 ** 3), "used_bytes": 10 * (1024 ** 3), "used_percent": 62.5, "total_gb": 16.0, "used_gb": 10.0, "available_gb": 6.0},
+        {"total_bytes": 16 * (1024 ** 3), "available_bytes": 5 * (1024 ** 3), "used_bytes": 11 * (1024 ** 3), "used_percent": 68.75, "total_gb": 16.0, "used_gb": 11.0, "available_gb": 5.0},
+    ])
+    disk_seq = iter([
+        (10_000_000, 1_000_000),
+        (20_485_760, 2_048_576),   # +10 MB read, +1 MB write
+        (25_728_640, 3_097_152),   # +5 MB read, +1 MB write
+    ])
+    proc_seq = iter([
+        {100: {"cpu_ticks": 10, "read_bytes": 1000, "write_bytes": 100}},
+        # Runner child PID 200 spawns mid-run!
+        {100: {"cpu_ticks": 20, "read_bytes": 1500, "write_bytes": 200}, 200: {"cpu_ticks": 30, "read_bytes": 500_000, "write_bytes": 10_000}},
+        {100: {"cpu_ticks": 25, "read_bytes": 1500, "write_bytes": 200}, 200: {"cpu_ticks": 95, "read_bytes": 1_500_000, "write_bytes": 20_000}},
+    ])
+
+    monkeypatch.setattr(system_telemetry, "read_system_cpu_times", lambda: next(cpu_seq))
+    monkeypatch.setattr(system_telemetry, "read_system_memory", lambda: next(ram_seq))
+    monkeypatch.setattr(system_telemetry, "read_physical_disk_io", lambda: next(disk_seq))
+    monkeypatch.setattr(system_telemetry, "read_ollama_process_stats", lambda: next(proc_seq))
+
+    async def _run():
+        ticks = []
+        mon = RunTelemetryMonitor(sample_interval=10.0, tick_callback=lambda t: ticks.append(t))
+        await mon.start()
+        await mon._sample_once()
+        summary = await mon.stop()
+        return summary, ticks
+
+    summary, ticks = asyncio.run(_run())
+    assert len(ticks) >= 1
+    assert summary["cpu_system_pct"]["baseline"] == 10.0
+    assert summary["cpu_system_pct"]["min"] == 50.0
+    assert summary["cpu_system_pct"]["max"] == 80.0
+    assert summary["cpu_system_pct"]["avg"] == 65.0
+    assert summary["cpu_ollama_pct"]["min"] == 40.0
+    assert summary["cpu_ollama_pct"]["max"] == 70.0
+    assert summary["cpu_ollama_pct"]["avg"] == 55.0
+    assert summary["system_ram"]["baseline_used_pct"] == 50.0
+    assert summary["system_ram"]["max_used_pct"] == 68.75
+    assert summary["system_ram"]["delta_mb"] == 3072.0
+    assert summary["disk_io_physical"]["supported"] is True
+    assert summary["disk_io_physical"]["read_bytes"] == 15_728_640
+    assert summary["disk_io_physical"]["write_bytes"] == 2_097_152
+    assert summary["ollama_process_io"]["supported"] is True
+    assert summary["ollama_process_io"]["read_bytes"] == 1_500_500
+    assert summary["ollama_process_io"]["write_bytes"] == 20_100

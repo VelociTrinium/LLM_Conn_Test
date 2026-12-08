@@ -137,10 +137,12 @@ class BenchmarkController {
       if (data.environment && envEl) {
         const env = data.environment;
         const gpuNames = (env.gpus || []).map(g => g.name).filter(Boolean).join(', ');
+        const poolLabel = env.has_dgpu ? 'Compute: dGPU VRAM' : 'Compute: CPU + System RAM';
         const parts = [];
         if (env.ram_total_gb) parts.push(`${env.ram_total_gb} GB RAM`);
         if (env.cpu_name || env.cpu_processor) parts.push(env.cpu_name || env.cpu_processor);
         if (gpuNames) parts.push(gpuNames);
+        parts.push(poolLabel);
         if (env.ollama_version) parts.push(`Ollama ${env.ollama_version}`);
         envEl.textContent = parts.join(' • ') || 'Environment ready';
       }
@@ -458,6 +460,8 @@ class BenchmarkController {
       if (previewTitle) {
         previewTitle.textContent = `${ev.model} • Prompt #${ev.prompt_index + 1} • Run ${ev.run_index} (${ev.run_type})`;
       }
+      const telBar = document.getElementById('bench-live-telemetry');
+      if (telBar) telBar.classList.remove('hidden');
       if (liveThinking) {
         liveThinking.textContent = '';
         liveThinking.classList.add('hidden');
@@ -465,6 +469,23 @@ class BenchmarkController {
       if (liveContent) liveContent.textContent = '';
       if (phaseText) {
         phaseText.textContent = `Running ${ev.model} — Run ${ev.run_index} (${ev.run_type})`;
+      }
+    } else if (type === 'run_telemetry') {
+      const telBar = document.getElementById('bench-live-telemetry');
+      if (telBar) telBar.classList.remove('hidden');
+      const sysCpuEl = document.getElementById('bench-tel-sys-cpu');
+      const olCpuEl = document.getElementById('bench-tel-ollama-cpu');
+      const ramEl = document.getElementById('bench-tel-ram');
+      const ssdEl = document.getElementById('bench-tel-ssd');
+      if (sysCpuEl) sysCpuEl.textContent = ev.cpu_system_pct != null ? `${ev.cpu_system_pct}%` : '-';
+      if (olCpuEl) olCpuEl.textContent = ev.cpu_ollama_pct != null ? `${ev.cpu_ollama_pct}%` : '-';
+      if (ramEl) {
+        ramEl.textContent = ev.ram_used_pct != null
+          ? `${ev.ram_used_gb ?? '?'}G (${ev.ram_used_pct}%)`
+          : '-';
+      }
+      if (ssdEl) {
+        ssdEl.textContent = `R ${ev.ssd_read_mb ?? 0}MB (${ev.ssd_read_mb_s ?? 0}/s) • W ${ev.ssd_write_mb ?? 0}MB (${ev.ssd_write_mb_s ?? 0}/s)`;
       }
     } else if (type === 'run_delta') {
       if (ev.kind === 'thinking' && liveThinking) {
@@ -588,7 +609,7 @@ class BenchmarkController {
 
     const rows = doc?.summary || [];
     if (!rows.length) {
-      tbody.innerHTML = '<tr><td colspan="10" class="px-4 py-8 text-center text-slate-500 font-sans">No completed runs yet.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="12" class="px-4 py-8 text-center text-slate-500 font-sans">No completed runs yet.</td></tr>';
       return;
     }
 
@@ -597,6 +618,27 @@ class BenchmarkController {
       const statusBadge = status === 'success'
         ? '<span class="px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-800">ok</span>'
         : `<span class="px-1.5 py-0.5 rounded bg-rose-950 text-rose-300 border border-rose-800">${LLMUI.escapeHtml(status)}</span>`;
+
+      let memCell = '-';
+      if (r.compute_memory_label) {
+        memCell = r.compute_memory_label;
+      } else if (r.vram_percent > 0) {
+        memCell = `${r.vram_percent}% VRAM`;
+      } else if (r.ram_offload_bytes) {
+        memCell = `${(r.ram_offload_bytes / (1024 ** 3)).toFixed(2)} GB (RAM)`;
+      }
+
+      const cpuAvg = r.warm_cpu_sys_avg_pct ?? r.cold_cpu_sys_avg_pct;
+      const cpuMax = r.warm_cpu_sys_max_pct ?? r.cold_cpu_sys_max_pct;
+      const cpuCell = cpuAvg != null ? `${cpuAvg}% / ${cpuMax ?? '?'}%` : '-';
+
+      const ssdR = r.cold_ssd_read_mb != null || r.warm_ssd_read_mb != null
+        ? ((r.cold_ssd_read_mb || 0) + (r.warm_ssd_read_mb || 0)).toFixed(1)
+        : null;
+      const ssdW = r.cold_ssd_write_mb != null || r.warm_ssd_write_mb != null
+        ? ((r.cold_ssd_write_mb || 0) + (r.warm_ssd_write_mb || 0)).toFixed(1)
+        : null;
+      const ssdCell = ssdR != null ? `R:${ssdR} / W:${ssdW}M` : '-';
 
       return `
         <tr class="hover:bg-slate-800/40 transition-colors">
@@ -610,7 +652,9 @@ class BenchmarkController {
           <td class="px-2.5 py-2 text-cyan-300 font-semibold">${r.warm_eval_tps != null ? `${LLMUI.escapeHtml(String(r.warm_eval_tps))} t/s` : '-'}</td>
           <td class="px-2.5 py-2 text-amber-300">${r.cold_ttft_ms != null ? `${LLMUI.escapeHtml(String(Math.round(r.cold_ttft_ms)))}ms` : '-'}</td>
           <td class="px-2.5 py-2 text-slate-300">${r.warm_eval_tokens ?? r.cold_eval_tokens ?? '-'}</td>
-          <td class="px-2.5 py-2 text-slate-300">${r.vram_percent != null ? `${LLMUI.escapeHtml(String(r.vram_percent))}%` : '-'}</td>
+          <td class="px-2.5 py-2 text-slate-300">${LLMUI.escapeHtml(memCell)}</td>
+          <td class="px-2.5 py-2 text-slate-300">${LLMUI.escapeHtml(cpuCell)}</td>
+          <td class="px-2.5 py-2 text-slate-300">${LLMUI.escapeHtml(ssdCell)}</td>
           <td class="px-2.5 py-2">${statusBadge}</td>
           <td class="px-2.5 py-2 text-right">
             <button type="button" data-inspect-idx="${idx}"
@@ -644,6 +688,23 @@ class BenchmarkController {
     body.innerHTML = (promptRec.runs || []).map(run => {
       const m = run.metrics || {};
       const ps = run.residency_ps || {};
+      const cm = run.compute_memory || {};
+      const tel = run.system_telemetry || {};
+      const cpuSys = tel.cpu_system_pct || {};
+      const cpuOl = tel.cpu_ollama_pct || {};
+      const sysRam = tel.system_ram || {};
+      const ssd = tel.disk_io_physical || {};
+      const oio = tel.ollama_process_io || {};
+      const memHeadline = cm.display_label || `VRAM: ${ps.vram_percent ?? '?'}%`;
+      const telHtml = tel.cpu_system_pct
+        ? `<div class="grid grid-cols-1 sm:grid-cols-2 gap-2 p-2.5 rounded-lg bg-slate-900 border border-slate-800 text-[11px] font-mono text-slate-300">
+            <div><span class="text-slate-400">System CPU:</span> min ${cpuSys.min ?? '-'}% • avg <b>${cpuSys.avg ?? '-'}%</b> • max ${cpuSys.max ?? '-'}%</div>
+            <div><span class="text-slate-400">Ollama CPU:</span> min ${cpuOl.min ?? '-'}% • avg <b>${cpuOl.avg ?? '-'}%</b> • max ${cpuOl.max ?? '-'}%</div>
+            <div><span class="text-slate-400">System RAM:</span> base ${sysRam.baseline_used_pct ?? '-'}% • avg ${sysRam.avg_used_pct ?? '-'}% • peak <b>${sysRam.max_used_pct ?? '-'}%</b> (&Delta; ${sysRam.delta_mb ?? '-'} MB)</div>
+            <div><span class="text-slate-400">SSD Physical:</span> R ${ssd.read_mb ?? '-'} MB (peak ${ssd.peak_read_mb_s ?? '-'} MB/s) • W ${ssd.write_mb ?? '-'} MB (peak ${ssd.peak_write_mb_s ?? '-'} MB/s)</div>
+            ${oio.supported ? `<div class="sm:col-span-2"><span class="text-slate-400">Ollama Process I/O:</span> Read ${oio.read_mb ?? 0} MB • Write ${oio.write_mb ?? 0} MB</div>` : ''}
+          </div>`
+        : '';
       const errHtml = run.error
         ? `<div class="p-2 rounded bg-rose-950/40 border border-rose-800 text-rose-300 font-mono text-[11px]">${LLMUI.escapeHtml(run.error.message || run.status)}</div>`
         : '';
@@ -658,9 +719,10 @@ class BenchmarkController {
         <div class="bg-slate-950/70 border border-slate-800 rounded-xl p-3 space-y-2">
           <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono">
             <span class="font-bold text-cyan-300">Run ${run.run_index} (${LLMUI.escapeHtml(run.run_type)}) — ${LLMUI.escapeHtml(run.status)}</span>
-            <span class="text-slate-400">VRAM: ${ps.vram_percent ?? '?'}% • done_reason: ${LLMUI.escapeHtml(run.response?.done_reason || '-')}</span>
+            <span class="text-slate-400">${LLMUI.escapeHtml(memHeadline)} • done_reason: ${LLMUI.escapeHtml(run.response?.done_reason || '-')}</span>
           </div>
           ${errHtml}
+          ${telHtml}
           ${m.verbose_summary_text
             ? `<pre class="p-2.5 rounded-lg bg-slate-900 border border-slate-800 text-[11px] font-mono text-emerald-300 overflow-x-auto">${LLMUI.escapeHtml(m.verbose_summary_text)}</pre>`
             : ''}

@@ -526,6 +526,12 @@
                     <span id="bench-live-preview-title" class="text-cyan-300">Live Stream</span>
                     <span id="bench-countdown-badge" class="hidden px-2 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-800"></span>
                   </div>
+                  <div id="bench-live-telemetry" class="hidden flex flex-wrap items-center gap-3 px-2.5 py-1.5 rounded-lg bg-slate-900/90 border border-slate-800 text-[11px] font-mono text-slate-300">
+                    <span>Sys CPU: <b id="bench-tel-sys-cpu" class="text-cyan-300">-</b></span>
+                    <span>Ollama CPU: <b id="bench-tel-ollama-cpu" class="text-emerald-300">-</b></span>
+                    <span>RAM: <b id="bench-tel-ram" class="text-amber-300">-</b></span>
+                    <span>SSD R/W: <b id="bench-tel-ssd" class="text-violet-300">-</b></span>
+                  </div>
                   <div id="bench-live-thinking" class="hidden text-[11px] font-mono text-amber-300/80 bg-amber-950/20 border border-amber-900/40 rounded-lg p-2 max-h-24 overflow-y-auto whitespace-pre-wrap"></div>
                   <div id="bench-live-content" class="text-xs font-mono text-slate-200 max-h-40 overflow-y-auto whitespace-pre-wrap"></div>
                 </div>
@@ -552,14 +558,16 @@
                         <th class="px-2.5 py-2.5 font-semibold">Warm TPS</th>
                         <th class="px-2.5 py-2.5 font-semibold">TTFT</th>
                         <th class="px-2.5 py-2.5 font-semibold">Tokens</th>
-                        <th class="px-2.5 py-2.5 font-semibold">VRAM %</th>
+                        <th class="px-2.5 py-2.5 font-semibold">Compute Mem</th>
+                        <th class="px-2.5 py-2.5 font-semibold">CPU (Avg/Max)</th>
+                        <th class="px-2.5 py-2.5 font-semibold">SSD R/W</th>
                         <th class="px-2.5 py-2.5 font-semibold">Status</th>
                         <th class="px-2.5 py-2.5 font-semibold text-right">Inspect</th>
                       </tr>
                     </thead>
                     <tbody id="bench-results-tbody" class="divide-y divide-slate-800/70 font-mono text-[11px]">
                       <tr>
-                        <td colspan="10" class="px-4 py-8 text-center text-slate-500 font-sans">
+                        <td colspan="12" class="px-4 py-8 text-center text-slate-500 font-sans">
                           Results will populate row-by-row as each cold and warm run completes.
                         </td>
                       </tr>

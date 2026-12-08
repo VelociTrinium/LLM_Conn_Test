@@ -191,11 +191,12 @@ def _cli_progress_printer():
         etype = ev.get("type")
         if etype == "job_start":
             env = ev.get("environment") or {}
+            pool = "dGPU VRAM" if env.get("has_dgpu") else "CPU / System RAM"
             print(f"Benchmark ID : {ev.get('job_id')}")
             print(f"Output JSON  : {ev.get('output_file')}")
             print(
                 f"Environment  : {env.get('cpu_name') or env.get('cpu_processor')} | "
-                f"RAM {env.get('ram_total_gb', '?')} GB | Ollama {env.get('ollama_version', '?')}"
+                f"RAM {env.get('ram_total_gb', '?')} GB | Pool: {pool} | Ollama {env.get('ollama_version', '?')}"
             )
             print(f"Queued models: {len(ev.get('models', []))} | Total runs: {ev.get('total_runs')}")
             print("-" * 72)
@@ -220,13 +221,27 @@ def _cli_progress_printer():
                 print(f"  .. {label}: {rem}s remaining", flush=True)
         elif etype == "run_complete":
             m = ev.get("metrics") or {}
-            ps = ev.get("residency_ps") or {}
+            cm = ev.get("compute_memory") or {}
+            tel = ev.get("system_telemetry") or {}
+            cpu_sys = tel.get("cpu_system_pct") or {}
+            ssd = tel.get("disk_io_physical") or {}
             if ev.get("status") == "success":
-                vram_str = f"{ps['vram_percent']}% VRAM" if ps.get("vram_percent") is not None else "ps n/a"
+                mem_str = cm.get("display_label") or "mem n/a"
+                cpu_str = (
+                    f"cpu={cpu_sys.get('avg')}%/{cpu_sys.get('max')}%"
+                    if cpu_sys.get("avg") is not None
+                    else "cpu=n/a"
+                )
+                ssd_str = (
+                    f"ssd R:{ssd.get('read_mb')}MB W:{ssd.get('write_mb')}MB"
+                    if ssd.get("supported")
+                    else "ssd=n/a"
+                )
                 print(
                     f"  [OK] Run {ev['run_index']} ({ev['run_type']}): "
                     f"eval={m.get('eval_rate_tps')} t/s | load={m.get('load_duration_ms')} ms | "
-                    f"ttft={m.get('client_ttft_ms')} ms | tokens={m.get('eval_count')} | {vram_str}"
+                    f"ttft={m.get('client_ttft_ms')} ms | tokens={m.get('eval_count')} | "
+                    f"{mem_str} | {cpu_str} | {ssd_str}"
                 )
             else:
                 err = (ev.get("error") or {}).get("message", ev.get("status"))
